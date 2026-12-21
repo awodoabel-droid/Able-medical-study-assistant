@@ -1,0 +1,129 @@
+name: Daily anatomy study
+
+on:
+  schedule:
+    - cron: '0 8 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: daily-anatomy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  generate-study:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out default branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: Generate study material
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${OPENAI_API_KEY:-}" ]]; then
+            echo "::error::Configure the OPENAI_API_KEY repository secret before running this workflow."
+            exit 1
+          fi
+
+          date_utc="$(date -u +%F)"
+          output="study-material/${date_utc}.md"
+          mkdir -p study-material
+          if [[ -e "$output" ]]; then
+            echo "::error::Study material already exists for ${date_utc}; refusing to overwrite it."
+            exit 1
+          fi
+          previous_topics="$(find study-material -maxdepth 1 -type f -name '*.md' -print0 | xargs -0 -r grep -h '^# ' | tail -n 60 || true)"
+
+          DATE_UTC="$date_utc" PREVIOUS_TOPICS="$previous_topics" OUTPUT_PATH="$output" python3 <<'PY'
+          import json
+          import os
+          import re
+          import sys
+          from urllib.error import HTTPError, URLError
+          from urllib.request import Request, urlopen
+
+          date_utc = os.environ["DATE_UTC"]
+          previous_topics = os.environ.get("PREVIOUS_TOPICS", "(none yet)")
+          prompt = f"""Create a medically accurate, undergraduate-level anatomy study lesson for {date_utc}.
+          Choose one focused anatomy topic that is distinct from these recent topics:
+          {previous_topics}
+
+          Write a self-contained Markdown study file with:
+          - A descriptive title and concise learning objectives.
+          - Clear explanations of the relevant anatomical structures, including their location, parts, blood supply, innervation, and key relations where relevant to the topic.
+          - Important clinical correlations, explaining the anatomical basis without giving patient-specific medical advice.
+          - Exactly 20 active-recall multiple-choice questions. Use headings exactly '### Question 1' through '### Question 20', each with four options labeled A-D and one best answer. Put the answer key and concise explanations in a separate section after all questions so learners can attempt them first.
+          - A brief educational-use disclaimer.
+
+          Be precise, avoid unsupported claims, distinguish common variants from typical anatomy, and do not invent citations or references. Return only the Markdown lesson."""
+
+          payload = json.dumps({
+              "model": "gpt-4o-mini",
+              "messages": [
+                  {"role": "system", "content": "You are a careful medical anatomy educator. Prioritize factual accuracy and clear teaching."},
+                  {"role": "user", "content": prompt},
+              ],
+              "temperature": 0.4,
+          }).encode()
+          request = Request(
+              "https://api.openai.com/v1/chat/completions",
+              data=payload,
+              headers={
+                  "Authorization": f"Bearer {os.environ['OPENAI_API_KEY']}",
+                  "Content-Type": "application/json",
+              },
+              method="POST",
+          )
+          try:
+              with urlopen(request, timeout=180) as response:
+                  result = json.load(response)
+          except (HTTPError, URLError, TimeoutError) as error:
+              print(f"::error::Study generation API request failed: {error}", file=sys.stderr)
+              raise SystemExit(1)
+
+          try:
+              content = result["choices"][0]["message"]["content"].strip()
+          except (KeyError, IndexError, TypeError, AttributeError):
+              print("::error::Study generation API returned an unexpected response.", file=sys.stderr)
+              raise SystemExit(1)
+
+          question_numbers = [
+              int(number)
+              for number in re.findall(r"^### Question (\d{1,2})\s*$", content, re.MULTILINE)
+          ]
+          if question_numbers != list(range(1, 21)):
+              print(
+                  f"::error::Expected exactly questions 1-20; found {question_numbers}.",
+                  file=sys.stderr,
+              )
+              raise SystemExit(1)
+          if len(content) < 1500:
+              print("::error::Generated study material is unexpectedly short.", file=sys.stderr)
+              raise SystemExit(1)
+
+          with open(os.environ["OUTPUT_PATH"], "w", encoding="utf-8") as study_file:
+              study_file.write(content + "\n")
+          PY
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$output"
+          git commit -m "Add anatomy study for ${date_utc}"
+          git push
+
+          issue_title="Daily anatomy study ready: ${date_utc}"
+          issue_url="https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_EVENT_REPOSITORY_DEFAULT_BRANCH:-main}/${output}"
+          existing_issue="$(gh issue list --search "in:title ${issue_title}" --json title --jq '.[].title')"
+          if [[ -z "$existing_issue" ]]; then
+            gh issue create --title "$issue_title" --body "Today's anatomy study is ready: ${issue_url}"
+          else
+            echo "A notification issue already exists for ${date_utc}; not creating a duplicate."
+          fi
