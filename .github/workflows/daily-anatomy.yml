@@ -103,16 +103,51 @@ jobs:
               method="POST"
           )
 
-          try:
-              with urlopen(request, timeout=180) as response:
-                  result = json.load(response)
-          except HTTPError as error:
-              print(f"::error::Gemini API error: HTTP {error.code}", file=sys.stderr)
-              print(error.read().decode()[:2000], file=sys.stderr)
-              raise SystemExit(1)
-          except (URLError, TimeoutError) as error:
-              print(f"::error::Gemini connection failed: {error}", file=sys.stderr)
-              raise SystemExit(1)
+          import time
+
+result = None
+
+for attempt in range(1, 5):
+    import time
+
+result = None
+
+for attempt in range(1, 5):
+    try:
+        with urlopen(request, timeout=300) as response:
+            result = json.load(response)
+        break
+
+    except HTTPError as error:
+        message = error.read().decode(errors="replace")
+        if error.code not in (429, 500, 502, 503, 504):
+            print(f"::error::Gemini API error: HTTP {error.code}")
+            print(message[:2000])
+            raise SystemExit(1)
+
+        print(f"Gemini HTTP {error.code}. Attempt {attempt}/4.")
+
+    except (URLError, TimeoutError) as error:
+        print(f"Gemini connection problem. Attempt {attempt}/4: {error}")
+
+    if attempt < 4:
+        time.sleep(attempt * 30)
+
+if result is None:
+    print("::error::Gemini failed after 4 attempts.")
+    raise SystemExit(1)
+
+        print(f"Gemini HTTP {error.code}. Attempt {attempt}/4.")
+
+    except (URLError, TimeoutError) as error:
+        print(f"Gemini connection problem. Attempt {attempt}/4: {error}")
+
+    if attempt < 4:
+        time.sleep(attempt * 30)
+
+if result is None:
+    print("::error::Gemini failed after 4 attempts.")
+    raise SystemExit(1)
 
           try:
               content = "".join(
