@@ -73,8 +73,8 @@ jobs:
           - One best answer per question.
           - Answer key with concise explanations after all questions.
           - Put the answer key under a heading titled '## Answer Key and Explanations'.
-- Number answers 1-20 using plain text, not headings.
-- Never repeat the '### Question' heading format in the answer key.
+          - Number answers 1-20 using plain text, not headings.
+          - Never repeat the '### Question' heading format in the answer key.
           - Brief educational-use disclaimer.
 
           Be precise. Avoid unsupported claims and invented references.
